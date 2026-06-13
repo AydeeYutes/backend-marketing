@@ -1,4 +1,4 @@
-.PHONY: help up down logs build migrate revision test lint typecheck fmt shell
+.PHONY: help up down logs build migrate revision test lint typecheck fmt shell dashboard
 
 help:
 	@echo "up        - build + start the full stack (api, worker, beat, flower, db, redis, qdrant)"
@@ -9,6 +9,7 @@ help:
 	@echo "test      - run pytest"
 	@echo "lint      - ruff check"
 	@echo "typecheck - mypy --strict"
+	@echo "dashboard - run the read-only inspection dashboard (http://localhost:8501)"
 
 up:
 	docker compose up -d --build
@@ -42,3 +43,6 @@ fmt:
 
 shell:
 	docker compose run --rm api bash
+
+dashboard:
+	docker compose up dashboard

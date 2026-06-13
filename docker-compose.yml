@@ -153,6 +153,29 @@ services:
     profiles: ["tools"]  # excluded from `docker compose up`; run explicitly.
     command: ["sh", "-c", "python -m scripts.ensure_test_db && pytest"]
 
+  # Read-only inspection dashboard (dev tool). Uses the dev image + the real dev
+  # DB (.env, NOT the test DB). Run: `make dashboard` -> http://localhost:8501
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8501:8501"
+    profiles: ["tools"]
+    volumes:
+      - ./tools:/app/tools  # live-edit without rebuild
+    command:
+      - streamlit
+      - run
+      - tools/inspection/dashboard.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+
 volumes:
   pgdata:
   redisdata:

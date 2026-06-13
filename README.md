@@ -80,6 +80,18 @@ make revision m="add X"   # autogenerate a migration (then READ it before applyi
 make test          # pytest in the container
 make typecheck     # mypy --strict
 make lint          # ruff
+make dashboard     # read-only data-inspection dashboard
+```
+
+## Inspection dashboard (dev tool)
+
+A read-only Streamlit panel for eyeballing scraped data quality (headline
+metrics, a filterable listing table with inline image thumbnails, and per-row
+drill-in). Reads the dev DB via `SYNC_DATABASE_URL` from `.env`; never writes.
+
+```bash
+make dashboard                               # -> http://localhost:8501 (Docker)
+streamlit run tools/inspection/dashboard.py  # if streamlit is installed locally
 ```
 
 ## Project layout

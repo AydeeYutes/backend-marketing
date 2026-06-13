@@ -39,6 +39,7 @@ RUN pip install -r requirements-dev.txt
 
 COPY scripts ./scripts
 COPY tests ./tests
+COPY tools ./tools
 COPY pytest.ini ./pytest.ini
 RUN chown -R appuser:appuser /app
 USER appuser
