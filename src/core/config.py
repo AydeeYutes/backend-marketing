@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     amazon_bestseller_categories: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["electronics", "home-garden", "toys-games"]
     )
+    # Shopify storefronts to crawl via their public /products.json. These are real
+    # public stores used as sensible defaults; override with SHOPIFY_STORE_DOMAINS.
+    shopify_store_domains: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["allbirds.com", "gymshark.com", "deathwishcoffee.com"]
+    )
+    shopify_products_per_store: int = 250  # /products.json page cap (max 250)
 
     # --- Trend score weights (configurable; must sum to ~1.0) ---
     weight_ad_velocity: float = 0.35
@@ -67,6 +73,7 @@ class Settings(BaseSettings):
     @field_validator(
         "clerk_authorized_parties",
         "amazon_bestseller_categories",
+        "shopify_store_domains",
         mode="before",
     )
     @classmethod

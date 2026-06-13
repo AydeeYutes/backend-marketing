@@ -24,6 +24,7 @@ RUN pip install -r requirements.txt
 
 COPY alembic.ini ./alembic.ini
 COPY alembic ./alembic
+COPY scripts ./scripts
 COPY src ./src
 
 # Create the non-root user here; each final stage switches to it.
@@ -37,7 +38,6 @@ FROM base AS dev
 COPY requirements-dev.txt ./requirements-dev.txt
 RUN pip install -r requirements-dev.txt
 
-COPY scripts ./scripts
 COPY tests ./tests
 COPY tools ./tools
 COPY pytest.ini ./pytest.ini

@@ -13,6 +13,7 @@ The Amazon task is:
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 import httpx
 from sqlalchemy import select
@@ -21,10 +22,14 @@ from src.core.config import settings
 from src.core.db import sync_session_scope
 from src.core.logging import get_logger
 from src.crawlers.amazon import ScrapedAmazonProduct, crawl_category
-from src.crawlers.base import CrawlerBlocked
+from src.crawlers.base import CrawlerBlocked, PermanentScrapeError
+from src.crawlers.shopify import fetch_products_json, fetch_store_meta
+from src.ingest.persistence import persist_batch
+from src.ingest.shopify import normalize_batch, parse_store_meta
 from src.models.enums import SignalType, SourcePlatform
 from src.models.product import Product, ProductListing
 from src.models.signal import ProductSignal
+from src.schemas.raw.shopify import parse_products
 from src.workers.celery_app import celery_app
 
 logger = get_logger(__name__)
@@ -113,3 +118,73 @@ def crawl_amazon_bestsellers(self: object) -> dict[str, int]:
         )
 
     return {"ingested": ingested, "products": len(product_ids)}
+
+
+# --------------------------------------------------------------------------- #
+# Shopify: public /products.json -> gates -> matcher -> canonical tables.
+# --------------------------------------------------------------------------- #
+def ingest_shopify_store(domain: str) -> dict[str, int]:
+    """Fetch one Shopify store and run it through the full gate pipeline.
+
+    fetch (/products.json + /meta.json) -> validate (ShopifyProductRaw,
+    validate-or-drop) -> normalize -> match-or-create canonical products ->
+    idempotent upsert. Plain function so it's callable directly (seed script) or
+    wrapped by the Celery task below. Raises CrawlerBlocked/httpx.HTTPError
+    (transient) or PermanentScrapeError (do not retry).
+    """
+    raw_products = fetch_products_json(domain)
+    meta = parse_store_meta(fetch_store_meta(domain))
+    products = parse_products(raw_products, store_domain=domain)
+    store, pairs = normalize_batch(
+        products, domain=domain, meta=meta, now=datetime.now(timezone.utc)
+    )
+    with sync_session_scope() as session:
+        result = persist_batch(session, store, pairs)
+
+    logger.info(
+        "shopify_store_ingested",
+        domain=domain,
+        fetched=len(raw_products.get("products", [])),
+        validated=len(products),
+        listings=result.listings_upserted,
+    )
+    return {
+        "fetched": len(raw_products.get("products", [])),
+        "validated": len(products),
+        "listings": result.listings_upserted,
+    }
+
+
+@celery_app.task(
+    name="src.workers.crawl_tasks.crawl_shopify_store",
+    bind=True,
+    autoretry_for=(CrawlerBlocked, httpx.HTTPError),
+    retry_backoff=True,
+    retry_backoff_max=600,
+    retry_jitter=True,
+    max_retries=settings.crawler_max_retries,
+    acks_late=True,
+)
+def crawl_shopify_store(  # type: ignore[misc]  # celery task decorator is untyped
+    self: object, domain: str
+) -> dict[str, int | str]:
+    """Crawl a single Shopify store. Permanent parse errors are quarantined
+    (logged + skipped), not retried."""
+    try:
+        return dict(ingest_shopify_store(domain))
+    except PermanentScrapeError as exc:
+        # No scrape_quarantine table yet -> structured log is the quarantine path.
+        logger.warning("shopify_quarantine_skip", domain=domain, reason=str(exc))
+        return {"skipped": domain, "reason": str(exc)}
+
+
+@celery_app.task(
+    name="src.workers.crawl_tasks.crawl_shopify_stores",
+    bind=True,
+    acks_late=True,
+)
+def crawl_shopify_stores(self: object) -> dict[str, int]:  # type: ignore[misc]
+    """Fan out one crawl task per configured store domain."""
+    for domain in settings.shopify_store_domains:
+        crawl_shopify_store.delay(domain)
+    return {"dispatched": len(settings.shopify_store_domains)}

@@ -54,6 +54,11 @@ celery_app.conf.beat_schedule = {
         "task": "src.workers.crawl_tasks.crawl_amazon_bestsellers",
         "schedule": crontab(minute=0, hour="*/6"),
     },
+    # Shopify storefront catalogs every 6 hours (offset from Amazon).
+    "crawl-shopify-stores": {
+        "task": "src.workers.crawl_tasks.crawl_shopify_stores",
+        "schedule": crontab(minute=15, hour="*/6"),
+    },
     # Recompute trend scores for active products, offset from the crawl.
     "recompute-active-trend-scores": {
         "task": "src.workers.score_tasks.recompute_active_trend_scores",

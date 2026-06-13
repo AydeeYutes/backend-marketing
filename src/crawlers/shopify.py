@@ -1,9 +1,117 @@
-"""Shopify storefront crawler. TODO(phase2): not implemented in Phase 1."""
+"""Shopify storefront crawler.
+
+Primary path is the public ``/products.json`` endpoint — it returns the full
+catalog as structured JSON with timestamps, so we never HTML-scrape a store that
+exposes JSON. Currency comes from ``/meta.json`` (``/products.json`` omits it).
+
+Politeness / anti-block is built in: rotating user agent, optional residential
+proxy (used if configured, not required for these public JSON endpoints),
+randomized per-domain delay, and robots.txt respected. On 403/429/503 we raise
+``CrawlerBlocked`` (transient -> the Celery task backs off and retries). On 404 /
+non-JSON / robots-disallow we raise ``PermanentScrapeError`` (do not retry). We
+never attempt to solve a CAPTCHA.
+"""
 
 from __future__ import annotations
 
-from src.crawlers.base import FetchResult  # noqa: F401  (typed stub anchor)
+import random
+import time
+from typing import Any
+
+import httpx
+
+from src.core.config import settings
+from src.core.logging import get_logger
+from src.crawlers.base import (
+    _USER_AGENTS,
+    CrawlerBlocked,
+    PermanentScrapeError,
+    robots_allows,
+)
+
+logger = get_logger(__name__)
+
+_BLOCK_STATUS = (403, 429, 503)
 
 
-def crawl_store(domain: str) -> None:
-    raise NotImplementedError("Shopify crawler lands in Phase 2.")
+def _host(domain: str) -> str:
+    """Strip scheme/trailing slash; keep the host as configured (www or apex)."""
+    return (
+        domain.strip()
+        .lower()
+        .removeprefix("https://")
+        .removeprefix("http://")
+        .rstrip("/")
+    )
+
+
+def _polite_get(url: str, *, timeout: float = 20.0) -> httpx.Response:
+    """GET with UA rotation, optional proxy, per-domain delay, robots respected."""
+    if not robots_allows(url):
+        raise PermanentScrapeError(f"robots.txt disallows {url}")
+
+    time.sleep(
+        random.uniform(
+            settings.crawler_per_domain_delay_min,
+            settings.crawler_per_domain_delay_max,
+        )
+    )
+    headers = {
+        "User-Agent": random.choice(_USER_AGENTS),
+        "Accept": "application/json",
+    }
+    proxy = settings.brightdata_proxy_url or None  # public JSON: proxy optional
+    with httpx.Client(
+        proxy=proxy, timeout=timeout, follow_redirects=True, headers=headers
+    ) as client:
+        resp = client.get(url)
+
+    if resp.status_code in _BLOCK_STATUS:
+        raise CrawlerBlocked(f"Blocked fetching {url} (status {resp.status_code})")
+    return resp
+
+
+def _get_json(url: str, *, what: str) -> Any:
+    """Fetch + JSON-decode, mapping failures to the right exception class."""
+    resp = _polite_get(url)
+    if resp.status_code == 404:
+        raise PermanentScrapeError(f"{url} -> 404 (store does not expose {what})")
+    if resp.status_code >= 400:
+        raise PermanentScrapeError(f"{url} -> HTTP {resp.status_code}")
+    try:
+        return resp.json()
+    except ValueError as exc:
+        # 200 but not JSON usually means the store hides the endpoint / served HTML.
+        raise PermanentScrapeError(
+            f"{url} did not return JSON (store hides {what})"
+        ) from exc
+
+
+def fetch_products_json(domain: str, *, limit: int | None = None) -> dict[str, Any]:
+    """Fetch a storefront's public catalog from ``/products.json``."""
+    page_limit = limit or settings.shopify_products_per_store
+    url = f"https://{_host(domain)}/products.json?limit={page_limit}"
+    data = _get_json(url, what="/products.json")
+    if not isinstance(data, dict) or "products" not in data:
+        raise PermanentScrapeError(f"{url} missing top-level 'products' array")
+    logger.info(
+        "shopify_products_fetched",
+        domain=domain,
+        count=len(data.get("products", [])),
+    )
+    return data
+
+
+def fetch_store_meta(domain: str) -> dict[str, Any]:
+    """Fetch ``/meta.json`` for currency/country.
+
+    Best-effort: returns ``{}`` on miss so a store without it still ingests
+    (currency simply resolves to None).
+    """
+    url = f"https://{_host(domain)}/meta.json"
+    try:
+        data = _get_json(url, what="/meta.json")
+    except PermanentScrapeError as exc:
+        logger.warning("shopify_meta_unavailable", domain=domain, reason=str(exc))
+        return {}
+    return data if isinstance(data, dict) else {}

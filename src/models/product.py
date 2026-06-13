@@ -66,7 +66,7 @@ class ProductListing(Base):
         server_default=text("gen_random_uuid()"),
     )
     # Nullable: a freshly-ingested listing is UNLINKED until the matcher assigns
-    # a canonical product (see src.ingest.matcher). Was NOT NULL pre-0002.
+    # a canonical product (see src.services.matching_service). Was NOT NULL pre-0002.
     product_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("products.id", ondelete="CASCADE"), index=True, nullable=True
     )

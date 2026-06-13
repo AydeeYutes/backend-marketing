@@ -24,10 +24,14 @@ from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from src.ingest.matcher import match_listing_to_product
-from src.ingest.normalized import NormalizedListing, NormalizedStore
+from src.ingest.normalized import (
+    NormalizedListing,
+    NormalizedProduct,
+    NormalizedStore,
+)
 from src.models.product import ProductListing
 from src.models.store import Store
+from src.services.matching_service import match_or_create
 
 logger: structlog.stdlib.BoundLogger = structlog.get_logger(__name__)
 
@@ -105,23 +109,23 @@ def upsert_listing(
 def persist_batch(
     session: Session,
     store: NormalizedStore,
-    listings: list[NormalizedListing],
+    pairs: list[tuple[NormalizedProduct, NormalizedListing]],
 ) -> PersistResult:
-    """Persist a normalized store + its listings idempotently.
+    """Persist a normalized store + its (product, listing) pairs idempotently.
 
-    Order: upsert the store (need its id as the listing FK), then for each
-    listing ask the matcher for a canonical product (stub -> None for now) and
-    upsert. The whole batch runs in the caller's transaction.
+    Order: upsert the store (need its id as the listing FK), then for each pair
+    resolve the canonical product via the matcher (link-or-create) and upsert the
+    listing against it. The whole batch runs in the caller's transaction.
     """
     store_id = upsert_store(session, store)
-    for listing in listings:
-        product_id = match_listing_to_product(session, listing)
+    for product, listing in pairs:
+        product_id = match_or_create(session, product)
         upsert_listing(
             session, listing, store_id=store_id, product_id=product_id
         )
     logger.info(
         "ingest_persisted",
         store_domain=store.domain,
-        listings=len(listings),
+        listings=len(pairs),
     )
-    return PersistResult(store_id=store_id, listings_upserted=len(listings))
+    return PersistResult(store_id=store_id, listings_upserted=len(pairs))

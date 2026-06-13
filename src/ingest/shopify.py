@@ -12,7 +12,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-from src.ingest.normalized import NormalizedListing, NormalizedStore
+from src.ingest.normalized import (
+    NormalizedListing,
+    NormalizedProduct,
+    NormalizedStore,
+)
 from src.models.enums import SourcePlatform
 from src.schemas.raw.shopify import ShopifyProductRaw
 
@@ -82,8 +86,8 @@ def normalize_listing(
 ) -> NormalizedListing:
     """Map one validated raw product into a canonical listing row.
 
-    Note: this produces the listing only. It does NOT create or link a canonical
-    ``products`` row — that is the matcher's job, called after persistence.
+    Note: this produces the listing only. Linking it to a canonical ``products``
+    row is the matcher's job (via the product candidate below).
     """
     domain = canonical_domain(store_domain)
     return NormalizedListing(
@@ -97,19 +101,39 @@ def normalize_listing(
     )
 
 
+def normalize_product(
+    product: ShopifyProductRaw, *, meta: StoreMeta
+) -> NormalizedProduct:
+    """Map one validated raw product into a canonical-product candidate.
+
+    Image is the first surviving valid image (the schema guarantees >=1).
+    """
+    return NormalizedProduct(
+        source=SOURCE,
+        source_native_id=str(product.id),
+        canonical_title=product.title,
+        canonical_image_url=product.images[0].src if product.images else None,
+        category=product.product_type,
+        supplier_country=meta.country,
+    )
+
+
 def normalize_batch(
     products: list[ShopifyProductRaw],
     *,
     domain: str,
     meta: StoreMeta,
     now: datetime,
-) -> tuple[NormalizedStore, list[NormalizedListing]]:
-    """Normalize a whole validated batch from one store into (store, listings)."""
+) -> tuple[NormalizedStore, list[tuple[NormalizedProduct, NormalizedListing]]]:
+    """Normalize a validated batch into (store, [(product_candidate, listing)])."""
     store = normalize_store(domain, meta, now=now)
-    listings = [
-        normalize_listing(
-            product, store_domain=domain, currency=meta.currency, now=now
+    pairs = [
+        (
+            normalize_product(product, meta=meta),
+            normalize_listing(
+                product, store_domain=domain, currency=meta.currency, now=now
+            ),
         )
         for product in products
     ]
-    return store, listings
+    return store, pairs

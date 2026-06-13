@@ -45,7 +45,14 @@ _BLOCK_MARKERS = (
 
 
 class CrawlerBlocked(Exception):
-    """Raised when the target served a CAPTCHA/block page."""
+    """Raised when the target served a CAPTCHA/block page. Transient -> retry."""
+
+
+class PermanentScrapeError(Exception):
+    """Non-recoverable scrape problem (store hides JSON, 404, shape changed).
+
+    Permanent -> the caller must NOT retry; it quarantines/skips the record.
+    """
 
 
 @dataclass

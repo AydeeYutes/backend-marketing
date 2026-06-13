@@ -25,12 +25,31 @@ class NormalizedStore:
 
 
 @dataclass(frozen=True)
+class NormalizedProduct:
+    """A canonical-product *candidate* derived from one source record.
+
+    The matcher (``src.services.matching_service``) consumes this to either link
+    the listing to an existing canonical ``products`` row or create a new one.
+    Carries the fields the canonical table actually stores (title/image/category/
+    supplier_country); ``source`` + ``source_native_id`` correlate it to its
+    listing for idempotent re-matching.
+    """
+
+    source: SourcePlatform
+    source_native_id: str
+    canonical_title: str
+    canonical_image_url: str | None
+    category: str | None
+    supplier_country: str | None
+
+
+@dataclass(frozen=True)
 class NormalizedListing:
     """A per-source listing, keyed (for upsert) on ``(source, source_native_id)``.
 
     ``product_id`` is intentionally absent: linking a listing to a canonical
-    ``products`` row is the matcher's job (``src.ingest.matcher``), run after
-    persistence. A freshly-ingested listing is unlinked until then.
+    ``products`` row is the matcher's job (``src.services.matching_service``).
+    A freshly-ingested listing is unlinked until then.
     """
 
     source: SourcePlatform
