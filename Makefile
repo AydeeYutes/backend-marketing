@@ -46,7 +46,7 @@ shell:
 	docker compose run --rm api bash
 
 dashboard:
-	docker compose up dashboard
+	docker compose up --build dashboard
 
 crawl-shopify:
 	docker compose run --rm api python -m scripts.crawl_shopify $(domains)
