@@ -17,7 +17,8 @@ listing is linked to a canonical product, re-ingestion preserves that link.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from decimal import Decimal
 
 import structlog
 from sqlalchemy import func
@@ -40,6 +41,10 @@ logger: structlog.stdlib.BoundLogger = structlog.get_logger(__name__)
 class PersistResult:
     store_id: uuid.UUID
     listings_upserted: int
+    # (canonical product id, listing price) for downstream steps (e.g. revenue).
+    product_prices: list[tuple[uuid.UUID, Decimal | None]] = field(
+        default_factory=list
+    )
 
 
 def upsert_store(session: Session, store: NormalizedStore) -> uuid.UUID:
@@ -118,14 +123,20 @@ def persist_batch(
     listing against it. The whole batch runs in the caller's transaction.
     """
     store_id = upsert_store(session, store)
+    product_prices: list[tuple[uuid.UUID, Decimal | None]] = []
     for product, listing in pairs:
         product_id = match_or_create(session, product)
         upsert_listing(
             session, listing, store_id=store_id, product_id=product_id
         )
+        product_prices.append((product_id, listing.price))
     logger.info(
         "ingest_persisted",
         store_domain=store.domain,
         listings=len(pairs),
     )
-    return PersistResult(store_id=store_id, listings_upserted=len(pairs))
+    return PersistResult(
+        store_id=store_id,
+        listings_upserted=len(pairs),
+        product_prices=product_prices,
+    )

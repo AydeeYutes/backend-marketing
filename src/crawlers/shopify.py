@@ -87,19 +87,48 @@ def _get_json(url: str, *, what: str) -> Any:
         ) from exc
 
 
-def fetch_products_json(domain: str, *, limit: int | None = None) -> dict[str, Any]:
-    """Fetch a storefront's public catalog from ``/products.json``."""
-    page_limit = limit or settings.shopify_products_per_store
-    url = f"https://{_host(domain)}/products.json?limit={page_limit}"
-    data = _get_json(url, what="/products.json")
-    if not isinstance(data, dict) or "products" not in data:
-        raise PermanentScrapeError(f"{url} missing top-level 'products' array")
+def fetch_products_json(
+    domain: str, *, limit: int | None = None, max_pages: int | None = None
+) -> dict[str, Any]:
+    """Fetch a storefront's full public catalog from ``/products.json``.
+
+    Paginates ``?page=N`` (Shopify caps a page at 250) until a short page or the
+    ``max_pages`` cap is hit, so stores with >250 products aren't truncated.
+    """
+    page_size = limit or settings.shopify_products_per_page
+    page_cap = max_pages or settings.shopify_max_pages
+    host = _host(domain)
+
+    products: list[Any] = []
+    pages_read = 0
+    for page in range(1, page_cap + 1):
+        url = f"https://{host}/products.json?limit={page_size}&page={page}"
+        data = _get_json(url, what="/products.json")
+        if not isinstance(data, dict) or "products" not in data:
+            raise PermanentScrapeError(f"{url} missing top-level 'products' array")
+        batch = data.get("products") or []
+        pages_read += 1
+        if not batch:
+            break
+        products.extend(batch)
+        if len(batch) < page_size:
+            break  # last (partial) page reached
+
+    truncated = pages_read == page_cap and len(products) == page_cap * page_size
     logger.info(
         "shopify_products_fetched",
         domain=domain,
-        count=len(data.get("products", [])),
+        count=len(products),
+        pages=pages_read,
+        truncated_at_cap=truncated,
     )
-    return data
+    if truncated:
+        logger.warning(
+            "shopify_catalog_truncated",
+            domain=domain,
+            reason=f"hit max_pages={page_cap}; raise SHOPIFY_MAX_PAGES for full catalog",
+        )
+    return {"products": products}
 
 
 def fetch_store_meta(domain: str) -> dict[str, Any]:

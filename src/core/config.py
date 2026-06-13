@@ -59,7 +59,14 @@ class Settings(BaseSettings):
     shopify_store_domains: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["allbirds.com", "gymshark.com", "deathwishcoffee.com"]
     )
-    shopify_products_per_store: int = 250  # /products.json page cap (max 250)
+    shopify_products_per_page: int = 250  # /products.json page size (max 250)
+    shopify_max_pages: int = 10  # paginate up to this many pages per store
+
+    # --- Revenue estimate (initial value until real sales data is wired in) ---
+    # Weekly revenue is seeded as daily ``revenue`` signals = price * units/day.
+    # Replace this heuristic with real order data later without schema changes.
+    revenue_estimate_daily_units: int = 5
+    revenue_window_days: int = 7
 
     # --- Trend score weights (configurable; must sum to ~1.0) ---
     weight_ad_velocity: float = 0.35

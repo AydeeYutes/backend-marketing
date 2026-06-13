@@ -30,6 +30,7 @@ from src.models.enums import SignalType, SourcePlatform
 from src.models.product import Product, ProductListing
 from src.models.signal import ProductSignal
 from src.schemas.raw.shopify import parse_products
+from src.services.revenue_service import seed_initial_revenue
 from src.workers.celery_app import celery_app
 
 logger = get_logger(__name__)
@@ -135,11 +136,16 @@ def ingest_shopify_store(domain: str) -> dict[str, int]:
     raw_products = fetch_products_json(domain)
     meta = parse_store_meta(fetch_store_meta(domain))
     products = parse_products(raw_products, store_domain=domain)
-    store, pairs = normalize_batch(
-        products, domain=domain, meta=meta, now=datetime.now(timezone.utc)
-    )
+    now = datetime.now(timezone.utc)
+    store, pairs = normalize_batch(products, domain=domain, meta=meta, now=now)
     with sync_session_scope() as session:
         result = persist_batch(session, store, pairs)
+        # Seed an initial weekly revenue estimate per product (idempotent).
+        revenue_points = 0
+        for product_id, price in result.product_prices:
+            revenue_points += seed_initial_revenue(
+                session, product_id, price, now=now
+            )
 
     logger.info(
         "shopify_store_ingested",
@@ -147,11 +153,13 @@ def ingest_shopify_store(domain: str) -> dict[str, int]:
         fetched=len(raw_products.get("products", [])),
         validated=len(products),
         listings=result.listings_upserted,
+        revenue_points=revenue_points,
     )
     return {
         "fetched": len(raw_products.get("products", [])),
         "validated": len(products),
         "listings": result.listings_upserted,
+        "revenue_points": revenue_points,
     }
 
 

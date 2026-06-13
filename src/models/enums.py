@@ -40,6 +40,8 @@ class SignalType(str, enum.Enum):
     aliexpress_order_count = "aliexpress_order_count"
     store_count = "store_count"
     review_count = "review_count"
+    # Estimated revenue per day (initial heuristic; replaced by real sales later).
+    revenue = "revenue"
 
 
 class NotificationType(str, enum.Enum):

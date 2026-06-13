@@ -39,6 +39,7 @@ logger = logging.getLogger("inspection.dashboard")
 # Absolute cap so a bad filter can never pull the whole table, even before paging.
 HARD_LIMIT = 5000
 SORT_COLUMNS = {
+    "revenue (7d)": "revenue_7d",
     "trend score": "p.current_trend_score",
     "price": "l.price",
     "first_seen_at": "l.first_seen_at",
@@ -297,6 +298,11 @@ def render_table(f: dict[str, Any]) -> None:
             l.currency,
             p.supplier_country,
             p.current_trend_score AS trend_score,
+            COALESCE((
+                SELECT sum(ps.value) FROM product_signals ps
+                WHERE ps.product_id = p.id AND ps.signal_type = 'revenue'
+                  AND ps.time >= now() - make_interval(days => :rev_days)
+            ), 0) AS revenue_7d,
             l.last_checked_at,
             EXISTS (SELECT 1 FROM product_listings d
                     WHERE d.source = l.source
@@ -309,7 +315,12 @@ def render_table(f: dict[str, Any]) -> None:
         ORDER BY {sort_col} {direction} NULLS LAST, l.id
         LIMIT :limit OFFSET :offset
     """
-    page_params = {**params, "limit": page_size, "offset": offset}
+    page_params = {
+        **params,
+        "limit": page_size,
+        "offset": offset,
+        "rev_days": settings.revenue_window_days,
+    }
     df = run_query(query, page_params)
 
     st.caption(
@@ -336,6 +347,9 @@ def render_table(f: dict[str, Any]) -> None:
             "title": st.column_config.TextColumn("Title", width="medium"),
             "trend_score": st.column_config.NumberColumn("Trend", format="%.1f"),
             "price": st.column_config.NumberColumn("Price", format="%.2f"),
+            "revenue_7d": st.column_config.NumberColumn(
+                f"Revenue ({settings.revenue_window_days}d, est.)", format="%.2f"
+            ),
         },
     )
 
@@ -376,6 +390,11 @@ def render_detail(row: "pd.Series[Any]") -> None:
         else:
             st.caption("No image (placeholder).")
         st.write(f"**Status:** {row['status']}")
+        if "revenue_7d" in row:
+            st.metric(
+                f"Est. revenue ({settings.revenue_window_days}d)",
+                f"{float(row['revenue_7d']):,.2f}",
+            )
 
     with right:
         listing = run_query(
