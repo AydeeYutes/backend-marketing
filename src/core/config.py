@@ -1,0 +1,101 @@
+"""Single source of configuration truth.
+
+A Pydantic ``Settings`` object validated once at import time. Any missing
+*required* environment variable raises immediately — we fail loud at startup
+rather than 500-ing on the first request that needs the value.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Annotated
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # --- App ---
+    environment: str = "development"
+    log_level: str = "INFO"
+
+    # --- Database (no defaults: required, fail loud if absent) ---
+    database_url: str = Field(..., description="async (asyncpg) DSN for FastAPI")
+    sync_database_url: str = Field(..., description="sync (psycopg) DSN for Celery")
+
+    # --- Redis / Celery ---
+    redis_url: str = "redis://redis:6379/0"
+    celery_broker_url: str = "redis://redis:6379/0"
+    celery_result_backend: str = "redis://redis:6379/1"
+    redbeat_redis_url: str = "redis://redis:6379/2"
+
+    # --- Qdrant (Phase 3) ---
+    qdrant_url: str = "http://qdrant:6333"
+
+    # --- Clerk auth ---
+    clerk_jwks_url: str = ""
+    clerk_authorized_parties: Annotated[list[str], NoDecode] = Field(
+        default_factory=list
+    )
+    clerk_jwks_cache_ttl_seconds: int = 3600
+
+    # --- Crawler ---
+    brightdata_proxy_url: str = ""
+    crawler_per_domain_delay_min: float = 1.0
+    crawler_per_domain_delay_max: float = 3.0
+    crawler_max_retries: int = 5
+    amazon_bestseller_categories: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["electronics", "home-garden", "toys-games"]
+    )
+
+    # --- Trend score weights (configurable; must sum to ~1.0) ---
+    weight_ad_velocity: float = 0.35
+    weight_amazon_bsr_velocity: float = 0.20
+    weight_aliexpress_order_velocity: float = 0.15
+    weight_shopify_store_adoption: float = 0.15
+    weight_review_velocity: float = 0.10
+    weight_cross_platform_bonus: float = 0.05
+    trend_score_cache_ttl_seconds: int = 900
+
+    @field_validator(
+        "clerk_authorized_parties",
+        "amazon_bestseller_categories",
+        mode="before",
+    )
+    @classmethod
+    def _split_csv(cls, v: object) -> object:
+        """Accept comma-separated strings from env for list fields."""
+        if isinstance(v, str):
+            return [item.strip() for item in v.split(",") if item.strip()]
+        return v
+
+    @property
+    def trend_weights(self) -> dict[str, float]:
+        """Weight map consumed by the trend-score service."""
+        return {
+            "ad_velocity": self.weight_ad_velocity,
+            "amazon_bsr_velocity": self.weight_amazon_bsr_velocity,
+            "aliexpress_order_velocity": self.weight_aliexpress_order_velocity,
+            "shopify_store_adoption": self.weight_shopify_store_adoption,
+            "review_velocity": self.weight_review_velocity,
+            "cross_platform_bonus": self.weight_cross_platform_bonus,
+        }
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]  # values come from env
+
+
+settings = get_settings()

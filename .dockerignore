@@ -1,0 +1,15 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.env
+*.md
+docker-compose.yml
+# NOTE: `tests/` is intentionally NOT ignored — the `dev` image stage copies it.
+# The lean `runtime` stage never COPYs tests, so it stays out of app images.

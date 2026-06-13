@@ -1,0 +1,159 @@
+# Local dev / single-host production stack.
+# Bring up:  docker compose up -d --build
+# Logs:      docker compose logs -f api worker beat
+# Monitoring: Flower at http://localhost:5555
+#
+# Startup order is enforced via healthchecks + depends_on conditions:
+#   postgres/redis healthy -> migrate runs once -> api/worker/beat/flower start.
+
+name: ecom-intel
+
+x-app-build: &app-build
+  build:
+    context: .
+    dockerfile: Dockerfile
+  env_file: .env
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.17.2-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    # appendonly => broker/RedBeat schedule survive restarts (robustness).
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  qdrant:
+    # Phase 3. Included now per the stack notes, but intentionally NOT a
+    # healthcheck dependency for the app — it must not be able to fail Phase 1.
+    image: qdrant/qdrant:v1.12.4
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrantdata:/qdrant/storage
+
+  # One-shot: apply migrations, then exit 0. App services wait for this.
+  migrate:
+    <<: *app-build
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    <<: *app-build
+    command:
+      - uvicorn
+      - src.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  worker:
+    <<: *app-build
+    command:
+      - celery
+      - -A
+      - src.workers.celery_app.celery_app
+      - worker
+      - --loglevel=info
+      - --concurrency=4
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A src.workers.celery_app.celery_app inspect ping -t 10 || exit 1
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 30s
+
+  beat:
+    <<: *app-build
+    # RedBeat scheduler (Redis-backed; safe to run a redundant instance).
+    command:
+      - celery
+      - -A
+      - src.workers.celery_app.celery_app
+      - beat
+      - --loglevel=info
+      - -S
+      - redbeat.RedBeatScheduler
+
+  flower:
+    <<: *app-build
+    # Monitoring UI. Basic-auth from FLOWER_BASIC_AUTH in .env.
+    command:
+      - celery
+      - -A
+      - src.workers.celery_app.celery_app
+      - flower
+      - --port=5555
+    ports:
+      - "5555:5555"
+
+  # Test runner: built from the `dev` image stage (pytest/mypy/ruff + tests).
+  # Run with `make test`. Pointed at an ISOLATED `ecom_test` database via env
+  # overrides so it never touches dev/prod data.
+  tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/ecom_test
+      SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/ecom_test
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ["tools"]  # excluded from `docker compose up`; run explicitly.
+    command: ["sh", "-c", "python -m scripts.ensure_test_db && pytest"]
+
+volumes:
+  pgdata:
+  redisdata:
+  qdrantdata:

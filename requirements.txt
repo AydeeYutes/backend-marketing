@@ -1,0 +1,33 @@
+# Runtime dependencies. (Dev tooling — mypy/ruff/pytest — listed in requirements-dev.txt)
+
+# --- API ---
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+websockets==14.1
+python-multipart==0.0.20  # required by FastAPI for file/form uploads (reverse-image-search)
+
+# --- Database (dual engines: async for API, sync for Celery) ---
+sqlalchemy[asyncio]==2.0.36
+asyncpg==0.30.0          # async engine (FastAPI)
+psycopg[binary]==3.2.3   # sync engine (Celery)
+alembic==1.14.0
+
+# --- Config / validation ---
+pydantic==2.10.4
+pydantic-settings==2.7.0
+
+# --- Queue / scheduling / monitoring ---
+celery[redis]==5.4.0
+redis==5.2.1
+celery-redbeat==2.2.0    # Redis-backed beat: no SPOF, no double-fire
+flower==2.0.1            # Celery monitoring UI
+
+# --- Logging ---
+structlog==24.4.0
+
+# --- Auth (Clerk JWT verification) ---
+pyjwt[crypto]==2.10.1
+httpx==0.28.1
+
+# --- Vector store (Phase 3; client wrapper stub only in Phase 1) ---
+qdrant-client==1.12.1
