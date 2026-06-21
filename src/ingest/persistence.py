@@ -42,9 +42,7 @@ class PersistResult:
     store_id: uuid.UUID
     listings_upserted: int
     # (canonical product id, listing price) for downstream steps (e.g. revenue).
-    product_prices: list[tuple[uuid.UUID, Decimal | None]] = field(
-        default_factory=list
-    )
+    product_prices: list[tuple[uuid.UUID, Decimal | None]] = field(default_factory=list)
 
 
 def upsert_store(session: Session, store: NormalizedStore) -> uuid.UUID:
@@ -111,6 +109,29 @@ def upsert_listing(
     return listing_id
 
 
+def persist_listings(
+    session: Session,
+    pairs: list[tuple[NormalizedProduct, NormalizedListing]],
+    *,
+    store_id: uuid.UUID | None,
+) -> list[tuple[uuid.UUID, Decimal | None]]:
+    """Match-or-create each candidate and upsert its listing. Store-agnostic.
+
+    The shared core of every source's persistence: for each pair resolve the
+    canonical product via the matcher (link-or-create) and upsert the listing
+    against it. Shopify supplies a ``store_id`` FK; storefront-less sources
+    (Amazon, AliExpress) pass ``store_id=None``. Returns ``(canonical product id,
+    listing price)`` per pair *in input order*, so callers can correlate each
+    persisted row back to its source record (e.g. to attach a signal).
+    """
+    product_prices: list[tuple[uuid.UUID, Decimal | None]] = []
+    for product, listing in pairs:
+        product_id = match_or_create(session, product)
+        upsert_listing(session, listing, store_id=store_id, product_id=product_id)
+        product_prices.append((product_id, listing.price))
+    return product_prices
+
+
 def persist_batch(
     session: Session,
     store: NormalizedStore,
@@ -118,18 +139,12 @@ def persist_batch(
 ) -> PersistResult:
     """Persist a normalized store + its (product, listing) pairs idempotently.
 
-    Order: upsert the store (need its id as the listing FK), then for each pair
-    resolve the canonical product via the matcher (link-or-create) and upsert the
-    listing against it. The whole batch runs in the caller's transaction.
+    Order: upsert the store (need its id as the listing FK), then persist the
+    pairs against it via :func:`persist_listings`. The whole batch runs in the
+    caller's transaction.
     """
     store_id = upsert_store(session, store)
-    product_prices: list[tuple[uuid.UUID, Decimal | None]] = []
-    for product, listing in pairs:
-        product_id = match_or_create(session, product)
-        upsert_listing(
-            session, listing, store_id=store_id, product_id=product_id
-        )
-        product_prices.append((product_id, listing.price))
+    product_prices = persist_listings(session, pairs, store_id=store_id)
     logger.info(
         "ingest_persisted",
         store_domain=store.domain,

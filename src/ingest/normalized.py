@@ -55,7 +55,10 @@ class NormalizedListing:
     source: SourcePlatform
     source_native_id: str
     source_url: str
-    price: Decimal
+    # Optional: Shopify always carries a price, but Amazon Best-Sellers list pages
+    # frequently omit it (price lives on the detail page), so a listing may land
+    # price-less. Mirrors the nullable ``product_listings.price`` column.
+    price: Decimal | None
     currency: str | None
     # Resolved to a stores.id FK at persist time; None for sources without a store.
     store_domain: str | None

@@ -1,4 +1,4 @@
-.PHONY: help up down logs build migrate revision test lint typecheck fmt shell dashboard crawl-shopify
+.PHONY: help up down logs build migrate revision test lint typecheck fmt shell dashboard crawl-shopify crawl-amazon
 
 help:
 	@echo "up        - build + start the full stack (api, worker, beat, flower, db, redis, qdrant)"
@@ -11,6 +11,7 @@ help:
 	@echo "typecheck - mypy --strict"
 	@echo "dashboard - run the read-only inspection dashboard (http://localhost:8501)"
 	@echo "crawl-shopify - fetch real Shopify catalogs into the DB (domains=\"a.com b.com\")"
+	@echo "crawl-amazon  - fetch Amazon best-sellers into the DB (cats=\"electronics ...\"; --demo seeds fixtures)"
 
 up:
 	docker compose up -d --build
@@ -50,3 +51,6 @@ dashboard:
 
 crawl-shopify:
 	docker compose run --rm api python -m scripts.crawl_shopify $(domains)
+
+crawl-amazon:
+	docker compose run --rm api python -m scripts.crawl_amazon $(cats)

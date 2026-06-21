@@ -22,6 +22,9 @@ redis==5.2.1
 celery-redbeat==2.2.0    # Redis-backed beat: no SPOF, no double-fire
 flower==2.0.1            # Celery monitoring UI
 
+# --- HTML parsing (Amazon Best-Sellers has no public JSON: DOM-scraped) ---
+selectolax==0.3.27
+
 # --- Logging ---
 structlog==24.4.0
 

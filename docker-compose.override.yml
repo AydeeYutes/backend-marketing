@@ -1,0 +1,13 @@
+# TEMP dev override: a native Postgres already owns host port 5432 on this machine,
+# so publish the container's 5432 on a free host port instead. Internal service-to-
+# service traffic still uses `postgres:5432` over the compose network, unaffected.
+services:
+  postgres:
+    ports: !override
+      - "5440:5432"
+  # Mount local source so newly-added scripts / edits run without an image rebuild.
+  api:
+    volumes:
+      - ./src:/app/src
+      - ./scripts:/app/scripts
+      - ./tests:/app/tests  # demo seed reads tests/fixtures/amazon/*.html

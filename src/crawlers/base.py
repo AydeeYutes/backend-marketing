@@ -1,15 +1,20 @@
 """Shared crawler primitives: polite fetching with rotating UAs + proxy + delay.
 
-Anti-bot policy (Amazon is aggressive):
-* rotating residential proxies (Bright Data) via ``settings.brightdata_proxy_url``
-* rotated user agents
-* randomized 1-3s per-domain delay
-* on CAPTCHA / block -> raise ``CrawlerBlocked`` so the Celery task backs off and
-  retries later. We NEVER attempt to solve a CAPTCHA.
-* respect robots.txt for politeness even on public data.
+Anti-bot policy (Amazon is aggressive). Fetch backend is chosen by config, in
+priority order (see ``polite_get``):
 
-If no proxy is configured the crawler runs in DRY mode (returns nothing) so local
-dev never hammers a real site without proxies.
+1. **Scraping API** (``settings.scraper_api_key``) — cheapest robust option. We
+   send the *target* URL to a vendor endpoint (ScraperAPI / ScrapingBee) which
+   rotates proxies and clears CAPTCHAs server-side and returns the real target
+   HTML. Free tiers (~1k req/mo) make this the default for low-volume crawls.
+2. **Residential proxy** (``settings.brightdata_proxy_url``) — raw Bright Data
+   fetch with rotated UAs + a randomized 1-3s per-domain delay. Billed per GB.
+3. **DRY mode** — neither configured: returns nothing so local dev never hammers
+   a real site.
+
+In every real-fetch path we respect robots.txt for politeness and, on a
+CAPTCHA / block page, raise ``CrawlerBlocked`` so the Celery task backs off and
+retries later. We NEVER attempt to solve a CAPTCHA.
 """
 
 from __future__ import annotations
@@ -84,14 +89,53 @@ def robots_allows(url: str, user_agent: str = "*") -> bool:
         return True
 
 
+def _scraper_api_request(url: str) -> tuple[str, dict[str, str]]:
+    """Build the (endpoint, params) to fetch ``url`` via the configured vendor.
+
+    Both vendors take the target URL as a query param and return its raw HTML, so
+    the downstream parser is unchanged regardless of which one is used.
+    """
+    provider = settings.scraper_api_provider.lower()
+    if provider == "scrapingbee":
+        return (
+            "https://app.scrapingbee.com/api/v1/",
+            {
+                "api_key": settings.scraper_api_key,
+                "url": url,
+                "render_js": "true" if settings.scraper_api_render_js else "false",
+            },
+        )
+    # Default: ScraperAPI.
+    return (
+        "https://api.scraperapi.com/",
+        {
+            "api_key": settings.scraper_api_key,
+            "url": url,
+            "render": "true" if settings.scraper_api_render_js else "false",
+        },
+    )
+
+
+def _check_block(url: str, resp: httpx.Response) -> FetchResult:
+    """Shared block detection -> CrawlerBlocked, else a FetchResult."""
+    if resp.status_code in (403, 429, 503) or any(
+        marker in resp.text for marker in _BLOCK_MARKERS
+    ):
+        raise CrawlerBlocked(f"Blocked fetching {url} (status {resp.status_code})")
+    return FetchResult(url=url, status_code=resp.status_code, text=resp.text)
+
+
 def polite_get(url: str, *, timeout: float = 20.0) -> FetchResult:
-    """Fetch a URL through the proxy with UA rotation + delay + block detection.
+    """Fetch a URL via the configured backend with block detection.
+
+    Backend priority: scraping API -> residential proxy -> DRY mode (see module
+    docstring). robots.txt is honoured before any real fetch.
 
     Raises:
         CrawlerBlocked: the response looks like a CAPTCHA/block page.
         httpx.HTTPError: transport-level failure (the task will retry).
     """
-    if not settings.brightdata_proxy_url:
+    if not settings.scraper_api_key and not settings.brightdata_proxy_url:
         logger.warning("crawler_dry_mode", url=url)
         return FetchResult(url=url, status_code=0, text="")
 
@@ -99,6 +143,16 @@ def polite_get(url: str, *, timeout: float = 20.0) -> FetchResult:
         logger.info("robots_disallow", url=url)
         return FetchResult(url=url, status_code=0, text="")
 
+    # Scraping API: hit the vendor endpoint (it does the proxying + CAPTCHA work).
+    # No UA rotation / per-domain delay here — we're calling the vendor, not the
+    # target, and these calls can be slow, so allow a longer timeout.
+    if settings.scraper_api_key:
+        endpoint, params = _scraper_api_request(url)
+        with httpx.Client(timeout=max(timeout, 70.0), follow_redirects=True) as client:
+            resp = client.get(endpoint, params=params)
+        return _check_block(url, resp)
+
+    # Residential proxy (Bright Data): raw fetch with UA rotation + delay.
     _random_delay()
     headers = {"User-Agent": random.choice(_USER_AGENTS)}
     with httpx.Client(
@@ -108,10 +162,4 @@ def polite_get(url: str, *, timeout: float = 20.0) -> FetchResult:
         follow_redirects=True,
     ) as client:
         resp = client.get(url)
-
-    if resp.status_code in (403, 429, 503) or any(
-        marker in resp.text for marker in _BLOCK_MARKERS
-    ):
-        raise CrawlerBlocked(f"Blocked fetching {url} (status {resp.status_code})")
-
-    return FetchResult(url=url, status_code=resp.status_code, text=resp.text)
+    return _check_block(url, resp)

@@ -1,0 +1,35 @@
+<!--
+  Structural fixture modeled on a live Amazon Best-Sellers (Electronics) page.
+  Hand-built (not a captured response) because capturing real Amazon HTML requires
+  the Bright Data proxy, which tests must not hit. It reproduces the DOM contract
+  the parser targets: id="gridItemRoot" faceouts, a "#N" zg-bdg-text rank badge, a
+  /dp/<ASIN> link, an <img alt> title, and an a-price/a-offscreen price.
+
+  Note the ranks are deliberately NOT in DOM order (the #2 item is rendered first)
+  so the contract test proves rank comes from the badge, not list position.
+-->
+<html><body>
+<div id="zg-ordered-list">
+  <div id="gridItemRoot">
+    <span class="zg-bdg-text">#2</span>
+    <a class="a-link-normal" href="/Anker-Charger-Foldable/dp/B0CHANKER1/ref=zg_bs">
+      <img alt="Anker USB-C Fast Charger 40W" src="https://m.media-amazon.com/images/I/anker.jpg"/>
+    </a>
+    <span class="a-price"><span class="a-offscreen">$25.99</span></span>
+  </div>
+  <div id="gridItemRoot">
+    <span class="zg-bdg-text">#1</span>
+    <a class="a-link-normal" href="/Fire-TV-Stick-4K/dp/B0FIRETV01/ref=zg_bs">
+      <img alt="Fire TV Stick 4K streaming device" src="https://m.media-amazon.com/images/I/firetv.jpg"/>
+    </a>
+    <span class="a-price"><span class="a-offscreen">$49.99</span></span>
+  </div>
+  <div id="gridItemRoot">
+    <span class="zg-bdg-text">#3</span>
+    <a class="a-link-normal" href="/Echo-Dot-5th-Gen/dp/B0ECHODOT5/ref=zg_bs">
+      <img alt="Echo Dot (5th Gen) smart speaker" src="https://m.media-amazon.com/images/I/echodot.jpg"/>
+    </a>
+    <!-- no price node: a ranked product without a list-page price is still valid -->
+  </div>
+</div>
+</body></html>

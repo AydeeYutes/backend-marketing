@@ -16,19 +16,20 @@ import uuid
 from datetime import datetime, timezone
 
 import httpx
-from sqlalchemy import select
 
 from src.core.config import settings
 from src.core.db import sync_session_scope
 from src.core.logging import get_logger
-from src.crawlers.amazon import ScrapedAmazonProduct, crawl_category
+from src.crawlers.amazon import fetch_bestseller_pages
 from src.crawlers.base import CrawlerBlocked, PermanentScrapeError
 from src.crawlers.shopify import fetch_products_json, fetch_store_meta
-from src.ingest.persistence import persist_batch
-from src.ingest.shopify import normalize_batch, parse_store_meta
+from src.ingest.amazon import normalize_batch as normalize_amazon_batch
+from src.ingest.persistence import persist_batch, persist_listings
+from src.ingest.shopify import normalize_batch as normalize_shopify_batch
+from src.ingest.shopify import parse_store_meta
 from src.models.enums import SignalType, SourcePlatform
-from src.models.product import Product, ProductListing
 from src.models.signal import ProductSignal
+from src.schemas.raw.amazon import parse_bestseller_pages
 from src.schemas.raw.shopify import parse_products
 from src.services.revenue_service import seed_initial_revenue
 from src.workers.celery_app import celery_app
@@ -36,89 +37,80 @@ from src.workers.celery_app import celery_app
 logger = get_logger(__name__)
 
 
-def _upsert_amazon_product(session: object, row: ScrapedAmazonProduct) -> uuid.UUID:
-    """Idempotent upsert keyed on the Amazon ASIN. Returns the product id."""
-    # `session` is a sync SQLAlchemy Session (typed loosely to avoid importing
-    # the generic at call sites).
-    existing = session.execute(  # type: ignore[attr-defined]
-        select(ProductListing).where(
-            ProductListing.source == SourcePlatform.amazon,
-            ProductListing.source_native_id == row.asin,
-        )
-    ).scalar_one_or_none()
+# --------------------------------------------------------------------------- #
+# Amazon: Best-Sellers HTML -> gates (parse/validate -> normalize -> matcher ->
+# idempotent upsert) -> append-only amazon_bsr signals.
+# --------------------------------------------------------------------------- #
+def ingest_amazon_category(category: str) -> set[uuid.UUID]:
+    """Fetch one Best-Sellers category and run it through the full gate pipeline.
 
-    if existing is not None:
-        existing.price = row.price
-        existing.currency = row.currency
-        return existing.product_id
+    fetch (HTML pages) -> validate (AmazonBestsellerRaw, validate-or-drop) ->
+    normalize -> match-or-create canonical products -> idempotent listing upsert
+    -> append one ``amazon_bsr`` signal per product (keyed on the matched product).
+    Plain function so it's callable directly or wrapped by the Celery task. Raises
+    CrawlerBlocked/httpx.HTTPError (transient) on a block. Returns the set of
+    canonical product ids touched, so the caller can recompute their scores.
+    """
+    pages = fetch_bestseller_pages(category)  # may raise -> autoretry
+    products = parse_bestseller_pages(pages, category=category)
+    if not products:
+        return set()
 
-    product = Product(
-        canonical_title=row.title,
-        canonical_image_url=row.image_url,
-        category=row.category,
-        niche=row.category,
-        supplier_country=None,
+    now = datetime.now(timezone.utc)
+    rows = normalize_amazon_batch(products, category=category, now=now)
+    pairs = [(product, listing) for product, listing, _ in rows]
+
+    with sync_session_scope() as session:
+        product_prices = persist_listings(session, pairs, store_id=None)
+        for (product_id, _price), (_product, _listing, rank) in zip(
+            product_prices, rows
+        ):
+            session.add(
+                ProductSignal(
+                    product_id=product_id,
+                    signal_type=SignalType.amazon_bsr,
+                    source_platform=SourcePlatform.amazon,
+                    value=float(rank),
+                )
+            )
+
+    product_ids = {pid for pid, _ in product_prices}
+    logger.info(
+        "amazon_category_ingested",
+        category=category,
+        validated=len(products),
+        products=len(product_ids),
     )
-    session.add(product)  # type: ignore[attr-defined]
-    session.flush()  # type: ignore[attr-defined]  # assign product.id
-
-    listing = ProductListing(
-        product_id=product.id,
-        source=SourcePlatform.amazon,
-        source_url=row.url,
-        source_native_id=row.asin,
-        price=row.price,
-        currency=row.currency,
-    )
-    session.add(listing)  # type: ignore[attr-defined]
-    return product.id
+    return product_ids
 
 
 @celery_app.task(
     name="src.workers.crawl_tasks.crawl_amazon_bestsellers",
     bind=True,
     autoretry_for=(CrawlerBlocked, httpx.HTTPError),
-    retry_backoff=True,          # exponential
+    retry_backoff=True,  # exponential
     retry_backoff_max=600,
-    retry_jitter=True,           # randomized to avoid thundering herd
+    retry_jitter=True,  # randomized to avoid thundering herd
     max_retries=settings.crawler_max_retries,
     acks_late=True,
 )
 def crawl_amazon_bestsellers(self: object) -> dict[str, int]:
     """Crawl configured Amazon best-seller categories and ingest signals."""
-    ingested = 0
     product_ids: set[uuid.UUID] = set()
-
     for category in settings.amazon_bestseller_categories:
-        rows = crawl_category(category)  # may raise -> autoretry
-        if not rows:
-            continue
-        with sync_session_scope() as session:
-            for row in rows:
-                product_id = _upsert_amazon_product(session, row)
-                product_ids.add(product_id)
-                session.add(
-                    ProductSignal(
-                        product_id=product_id,
-                        signal_type=SignalType.amazon_bsr,
-                        source_platform=SourcePlatform.amazon,
-                        value=float(row.bsr),
-                    )
-                )
-                ingested += 1
+        product_ids |= ingest_amazon_category(category)
 
-    logger.info(
-        "amazon_crawl_done", ingested=ingested, products=len(product_ids)
-    )
+    logger.info("amazon_crawl_done", products=len(product_ids))
 
-    # Recompute scores for everything we just touched (decoupled task).
+    # Recompute scores for everything we just touched (decoupled task). A product
+    # seen across multiple categories is deduped by the set, so recomputed once.
     if product_ids:
         celery_app.send_task(
             "src.workers.score_tasks.recompute_product_scores",
             args=[[str(pid) for pid in product_ids]],
         )
 
-    return {"ingested": ingested, "products": len(product_ids)}
+    return {"products": len(product_ids)}
 
 
 # --------------------------------------------------------------------------- #
@@ -137,15 +129,13 @@ def ingest_shopify_store(domain: str) -> dict[str, int]:
     meta = parse_store_meta(fetch_store_meta(domain))
     products = parse_products(raw_products, store_domain=domain)
     now = datetime.now(timezone.utc)
-    store, pairs = normalize_batch(products, domain=domain, meta=meta, now=now)
+    store, pairs = normalize_shopify_batch(products, domain=domain, meta=meta, now=now)
     with sync_session_scope() as session:
         result = persist_batch(session, store, pairs)
         # Seed an initial weekly revenue estimate per product (idempotent).
         revenue_points = 0
         for product_id, price in result.product_prices:
-            revenue_points += seed_initial_revenue(
-                session, product_id, price, now=now
-            )
+            revenue_points += seed_initial_revenue(session, product_id, price, now=now)
 
     logger.info(
         "shopify_store_ingested",

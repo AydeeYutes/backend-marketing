@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     clerk_jwks_cache_ttl_seconds: int = 3600
 
     # --- Crawler ---
+    # Fetch backend, in priority order (see src.crawlers.base.polite_get):
+    #   1. scraper_api_key set -> route through a scraping API (free-tier friendly;
+    #      the vendor handles proxies + CAPTCHA, returns the real target HTML).
+    #   2. brightdata_proxy_url set -> raw residential-proxy fetch (billed per GB).
+    #   3. neither -> DRY mode (no network), so local dev never hits Amazon.
+    scraper_api_key: str = ""
+    scraper_api_provider: str = "scraperapi"  # "scraperapi" | "scrapingbee"
+    scraper_api_render_js: bool = False  # JS render costs more credits; off by default
     brightdata_proxy_url: str = ""
     crawler_per_domain_delay_min: float = 1.0
     crawler_per_domain_delay_max: float = 3.0
@@ -54,6 +62,9 @@ class Settings(BaseSettings):
     amazon_bestseller_categories: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["electronics", "home-garden", "toys-games"]
     )
+    # Best-Sellers serves ~50 ranked items per page; 2 pages = the top 100 per
+    # category, which is the ranking signal we care about.
+    amazon_max_pages: int = 2
     # Shopify storefronts to crawl via their public /products.json. These are real
     # public stores used as sensible defaults; override with SHOPIFY_STORE_DOMAINS.
     shopify_store_domains: Annotated[list[str], NoDecode] = Field(
